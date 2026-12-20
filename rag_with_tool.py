@@ -1,83 +1,97 @@
-
 from dotenv import load_dotenv
 import os
 import json
 from groq import Groq
-from create_vectors1 import extract_text_from_pdf, embed_text, vector_index
+from create_vectors1 import embed_text, vector_index
 
-load_dotenv(override=True)
-groq_api_key = os.getenv("GROQ_API_KEY")
+load_dotenv()
 
-print("Key loaded:", bool(groq_api_key))
-print("Key length:", len(groq_api_key) if groq_api_key else 0)
-
-groq_client = Groq(api_key=groq_api_key)
-
-system_prompt = {
-    "role": "system",
-    "content": "You are a helpful assistant that answers general questions using your own knowledge. For questions related to uploaded student documents, use the search_student_docs tool to retrieve relevant information. Do not use the tool for greetings, casual conversation, or general knowledge questions."
-}
+groq_client = Groq(
+    api_key=os.getenv("GROQ_API_KEY")
+)
 
 
 def search_student_docs(query):
+
     query_vector = embed_text(query)
 
-    similar_student_docs = vector_index.query(
+    similar_docs = vector_index.query(
         vector=query_vector,
         top_k=2,
         include_metadata=True
     )
 
-    similar_student_texts = ""
+    similar_document_text = ""
 
-    for match in similar_student_docs.matches:
-        similar_student_texts += match.metadata["text"] + "\n"
+    for match in similar_docs.matches:
+        similar_document_text += match["metadata"]["text"] + "\n"
 
-    return similar_student_texts
+    return similar_document_text
 
 
-tools = [
-    {
+def get_search_tool_properties():
+
+    tool_context_for_llm = {
         "type": "function",
         "function": {
             "name": "search_student_docs",
-            "description": "Search uploaded student documents when the user asks questions that require information from those documents. Do not use for greetings or general knowledge questions.",
+            "description": "Search student documents to find relevant information to answer the user's question.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "The question to search in student documents."
+                        "description": "The user's question to search in student documents."
                     }
                 },
                 "required": ["query"]
             }
         }
     }
-]
 
-function_to_call = {
-    "search_student_docs": search_student_docs
-}
+    return tool_context_for_llm
 
 
-def run_agent(user_query):
+def run_agent_with_tool(user_query):
+
+    system_prompt = {
+        "role": "system",
+        "content": """
+        You are a helpful assistant that answers questions
+        based on student documents.
+
+        If the user asks about student documents or academic
+        information, use the search_student_docs tool.
+
+        Answer based on the retrieved information.
+        If the information is not available in the documents,
+        clearly say that you could not find it.
+        Do not invent information.
+        """
+    }
 
     user_prompt = {
         "role": "user",
         "content": user_query
     }
 
+    tools = [get_search_tool_properties()]
+
+    function_to_call = {
+        "search_student_docs": search_student_docs
+    }
+
     messages = [system_prompt, user_prompt]
 
-    groq_response = groq_client.chat.completions.create(
+    llm_response = groq_client.chat.completions.create(
         model="openai/gpt-oss-20b",
         messages=messages,
         tools=tools,
         tool_choice="auto"
     )
 
-    llm_answer = groq_response.choices[0].message
+    llm_answer = llm_response.choices[0].message
+
     tool_call_decisions = llm_answer.tool_calls
 
     if tool_call_decisions:
@@ -87,6 +101,7 @@ def run_agent(user_query):
         for tool_call in tool_call_decisions:
 
             tool_call_id = tool_call.id
+
             function_name = tool_call.function.name
 
             function_arguments = json.loads(
@@ -111,12 +126,12 @@ def run_agent(user_query):
 
             messages.append(tool_call_response_prompt)
 
-        groq_response = groq_client.chat.completions.create(
+        llm_response = groq_client.chat.completions.create(
             model="openai/gpt-oss-20b",
             messages=messages
         )
 
-        result = groq_response.choices[0].message.content
+        result = llm_response.choices[0].message.content
 
     else:
         result = llm_answer.content
@@ -126,6 +141,6 @@ def run_agent(user_query):
 
 user_query = input("Enter your question: ")
 
-result = run_agent(user_query)
+result = run_agent_with_tool(user_query)
 
-print(f"Answer: {result}")
+print("\nAnswer:", result)
