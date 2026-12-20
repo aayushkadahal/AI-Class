@@ -1,0 +1,5 @@
+python-dotenv
+pinecone
+google-genai
+groq
+pymupdf
